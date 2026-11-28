@@ -29,16 +29,32 @@ const STATUSES: SubmissionStatus[] = [
   "disqualified",
 ];
 
+const INPUT_CLASS =
+  "w-full rounded-md border bg-background px-3 py-2.5 text-sm text-foreground outline-none focus:border-[color:var(--teal)]";
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <span id={id} role="alert" className="mt-1 block text-xs" style={{ color: "var(--magenta)" }}>
+      {message}
+    </span>
+  );
+}
+
 function Field({
   label,
   note,
   hint,
+  error,
+  errorId,
   ...rest
 }: React.InputHTMLAttributes<HTMLInputElement> & {
   label: string;
   /** Shown in italics beside the label. */
   note?: string;
   hint?: string;
+  error?: string;
+  errorId?: string;
 }) {
   return (
     <label className="block">
@@ -48,21 +64,87 @@ function Field({
       </span>
       <input
         {...rest}
-        className="w-full rounded-md border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none focus:border-[color:var(--teal)]"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
+        className={INPUT_CLASS}
+        style={{ borderColor: error ? "var(--magenta)" : "var(--border)" }}
       />
       {hint && <span className="mt-1 block text-xs text-muted-foreground">{hint}</span>}
+      <FieldError id={errorId ?? ""} message={error} />
     </label>
   );
 }
 
-/** Video demos are hosted on YouTube or Google Drive. */
-function isAllowedVideoLink(url: string) {
+/** Adds https:// when an entrant leaves it off, e.g. "youtu.be/abc". */
+function normaliseLink(raw: string) {
+  const v = raw.trim();
+  if (!v) return v;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`;
+}
+
+function parseLink(raw: string): URL | null {
   try {
-    const host = new URL(url.trim()).hostname.toLowerCase().replace(/^www\.|^m\./, "");
-    return ["youtube.com", "youtu.be", "drive.google.com", "docs.google.com"].includes(host);
+    const url = new URL(normaliseLink(raw));
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    // A real web address has a dot in it (example.com), not just "abc".
+    if (!url.hostname.includes(".")) return null;
+    return url;
   } catch {
-    return false;
+    return null;
   }
+}
+
+const onSite = (url: URL, sites: string[]) => {
+  const host = url.hostname.toLowerCase();
+  return sites.some((s) => host === s || host.endsWith(`.${s}`));
+};
+
+const VIDEO_SITES = ["youtube.com", "youtu.be", "drive.google.com", "docs.google.com"];
+const DECK_SITES = [
+  "canva.com",
+  "canva.link",
+  "docs.google.com",
+  "drive.google.com",
+  "onedrive.live.com",
+  "1drv.ms",
+  "sharepoint.com",
+  "gamma.app",
+  "pitch.com",
+];
+
+/** What's wrong with a link for this kind of field, or null when it looks right. */
+function linkProblem(kind: FieldKind, label: string, raw: string): string | null {
+  const url = parseLink(raw);
+  if (!url)
+    return `"${label}" is not a valid web link. Paste the full link, starting with https://`;
+  switch (kind) {
+    case "video_url":
+      return onSite(url, VIDEO_SITES)
+        ? null
+        : `"${label}" should be a YouTube or Google Drive link.`;
+    case "deck_url":
+      return onSite(url, DECK_SITES)
+        ? null
+        : `"${label}" should be a link to your slides on Canva, Google Slides, PowerPoint Online, Gamma or Pitch.`;
+    case "repo_url":
+      if (!onSite(url, ["github.com"]))
+        return `"${label}" should be a GitHub link, like https://github.com/your-name/your-project`;
+      return /^\/[^/]+\/[^/]+/.test(url.pathname)
+        ? null
+        : `"${label}" should link to the repository itself, like https://github.com/your-name/your-project`;
+    case "demo_url":
+      return onSite(url, ["github.com"])
+        ? `"${label}" should be the link to your running app, not its code on GitHub.`
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** Pulls the email out of the server's "x has already ..." message, if that's what it is. */
+function alreadyUsedEmail(message: string) {
+  const m = message.match(/^(\S+@\S+) has already (been used|submitted)/i);
+  return m ? m[1].toLowerCase() : null;
 }
 
 /** Shown to participants in place of the entry form once the submission period is over. */
@@ -176,11 +258,44 @@ export function EntryForm({
     status: entry?.status ?? ("submitted" as SubmissionStatus),
   });
   const [error, setError] = useState<string | null>(null);
+  /** Problems with single fields, keyed by field id, shown under that field. */
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const pending = submit.isPending || save.isPending;
 
+  const clearFieldError = (id: string) =>
+    setFieldErrors((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   const setText = (k: TextKey, v: string) => setForm((prev) => ({ ...prev, [k]: v }));
-  const setTeammate = (i: number, value: string) =>
+  const setTeammate = (i: number, value: string) => {
     setTeammates((prev) => prev.map((t, j) => (j === i ? value : t)));
+    clearFieldError("team_member_emails");
+  };
+  const errorIdOf = (fieldId: string) => `entry-error-${fieldId}`;
+
+  /** Shows field errors and moves focus to the first one. */
+  function showFieldErrors(errors: Record<string, string>) {
+    setFieldErrors(errors);
+    const count = Object.keys(errors).length;
+    setError(
+      count === 1
+        ? "Please fix the highlighted field above."
+        : `Please fix the ${count} highlighted fields above.`,
+    );
+    const first = shown.find((f) => errors[f.id]);
+    if (first) {
+      requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>(
+          `[aria-describedby="${errorIdOf(first.id)}"]`,
+        );
+        el?.focus();
+        el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    }
+  }
 
   const team = entryAs === "team";
   const shown = fields.filter((f) => team || !FIELD_KINDS[f.kind].teamOnly);
@@ -199,35 +314,58 @@ export function EntryForm({
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setFieldErrors({});
     if (!entryAs) {
       setError("Choose whether you're entering as a team or on your own.");
       return;
     }
     const lead = form.submitter_email.trim().toLowerCase();
     let emails = teammates.map((t) => t.trim().toLowerCase()).filter(Boolean);
-    const video = shown.find((f) => f.kind === "video_url");
-    if (!organiser && video && form.video_url.trim() && !isAllowedVideoLink(form.video_url)) {
-      setError(`The "${video.label}" link should be a YouTube or Google Drive link.`);
-      return;
+    const problems: Record<string, string> = {};
+    // Check every link the entrant filled in, each against what its field asks for.
+    const linkFixes: Partial<Record<TextKey, string>> = {};
+    const answerFixes: Record<string, string> = {};
+    for (const f of shown) {
+      if (!FIELD_KINDS[f.kind].isLink) continue;
+      const isText = isCore(f.kind) || isBuiltIn(f.kind);
+      const raw = isText ? form[f.kind as TextKey] : (answers[f.id] ?? "");
+      if (!raw.trim()) continue;
+      if (!organiser) {
+        const problem = linkProblem(f.kind, labelOf(f), raw);
+        if (problem) {
+          problems[f.id] = problem;
+          continue;
+        }
+      }
+      if (isText) linkFixes[f.kind as TextKey] = normaliseLink(raw);
+      else answerFixes[f.id] = normaliseLink(raw);
     }
     if (team && has("team_member_emails")) {
       // Everyone on the team lists the same people, so listing yourself is fine.
       if (eachMember) emails = emails.filter((m) => m !== lead);
       else if (lead && emails.includes(lead)) {
-        setError("Your own email is already the team lead's - list only your teammates.");
-        return;
+        problems.team_member_emails =
+          "Your own email is already the team lead's, so list only your teammates.";
       }
-      if (new Set(emails).size !== emails.length) {
-        setError("Each teammate's email should appear only once.");
-        return;
+      if (!problems.team_member_emails && new Set(emails).size !== emails.length) {
+        problems.team_member_emails = "Each teammate's email should appear only once.";
       }
     }
+    if (Object.keys(problems).length) {
+      showFieldErrors(problems);
+      return;
+    }
+    // Submit links with https:// added where it was left off, and show the fixed links.
+    const fixedForm = { ...form, ...linkFixes };
+    const fixedAnswers = { ...answers, ...answerFixes };
+    setForm(fixedForm);
+    setAnswers(fixedAnswers);
     // Keep only what this hackathon's form asks for.
     const asked = new Set(shown.map((f) => f.kind));
     const values = Object.fromEntries(
       (Object.keys(EMPTY) as TextKey[]).map((k) => [
         k,
-        asked.has(k as FieldKind) || k === "concept_note_url" ? form[k] : "",
+        asked.has(k as FieldKind) || k === "concept_note_url" ? fixedForm[k] : "",
       ]),
     ) as typeof EMPTY;
     // Every entry needs a name; without a project name, use the team's or the person's.
@@ -238,8 +376,8 @@ export function EntryForm({
       values.submitter_email.trim();
     const cleanAnswers = Object.fromEntries(
       shown
-        .filter((f) => !isCore(f.kind) && !isBuiltIn(f.kind) && (answers[f.id] ?? "").trim())
-        .map((f) => [f.id, answers[f.id]!.trim()]),
+        .filter((f) => !isCore(f.kind) && !isBuiltIn(f.kind) && (fixedAnswers[f.id] ?? "").trim())
+        .map((f) => [f.id, fixedAnswers[f.id]!.trim()]),
     );
     const teamEmails = team && asked.has("team_member_emails") ? emails : [];
     const submissionRound = rounds.find((r) => r.phase === "submissions") ?? rounds[0];
@@ -249,7 +387,7 @@ export function EntryForm({
         await save.mutateAsync({
           id: entry.id,
           event_id: event.id,
-          ...form,
+          ...fixedForm,
           title: values.title,
           team_name: team ? form.team_name : "",
           team_member_emails: team ? emails : [],
@@ -273,7 +411,26 @@ export function EntryForm({
       setEntryAs(fixedEntry);
       onDone(id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
+      const message =
+        err && typeof err === "object" && "message" in err && typeof err.message === "string"
+          ? err.message
+          : "Something went wrong. Please try again.";
+      const used = alreadyUsedEmail(message);
+      const emailField = shown.find((f) => f.kind === "submitter_email");
+      const matesField = shown.find((f) => f.kind === "team_member_emails");
+      if (used && used === lead && emailField) {
+        showFieldErrors({
+          [emailField.id]: eachMember
+            ? "This email has already submitted a project to this hackathon. Each person can only submit once."
+            : "This email has already been used to submit a project to this hackathon. Each person can only be on one entry.",
+        });
+      } else if (used && matesField && teamEmails.includes(used)) {
+        showFieldErrors({
+          [matesField.id]: `${used} is already on another entry for this hackathon. Each person can only be on one entry.`,
+        });
+      } else {
+        setError(message);
+      }
     }
   }
 
@@ -282,15 +439,22 @@ export function EntryForm({
     const info = FIELD_KINDS[f.kind];
     const note = !required && !organiser ? "optional" : undefined;
     const hint = f.help || info.help;
+    const fieldError = fieldErrors[f.id];
+    const errorId = errorIdOf(f.id);
 
     if (f.kind === "team_member_emails") {
       return (
-        <fieldset key={f.id} className="rounded-md border border-border p-4 sm:col-span-2">
+        <fieldset
+          key={f.id}
+          className="rounded-md border p-4 sm:col-span-2"
+          style={{ borderColor: fieldError ? "var(--magenta)" : "var(--border)" }}
+        >
           <legend className="px-1 text-sm font-semibold text-foreground">
             {f.label}
             {note && <em className="ml-1.5 font-normal text-muted-foreground">({note})</em>}
           </legend>
           {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+          <FieldError id={errorId} message={fieldError} />
           <div className="mt-3 space-y-2">
             {teammates.map((t, i) => (
               <div key={i} className="flex items-center gap-2">
@@ -301,7 +465,9 @@ export function EntryForm({
                   onChange={(e) => setTeammate(i, e.target.value)}
                   placeholder={`teammate${i + 1}@example.com`}
                   aria-label={`Teammate ${i + 1} email`}
-                  className="w-full rounded-md border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none focus:border-[color:var(--teal)]"
+                  aria-invalid={fieldError ? true : undefined}
+                  aria-describedby={fieldError && i === 0 ? errorId : undefined}
+                  className={`${INPUT_CLASS} border-border`}
                 />
                 {teammates.length > 1 && (
                   <button
@@ -332,8 +498,11 @@ export function EntryForm({
 
     const isText = isCore(f.kind) || isBuiltIn(f.kind);
     const value = isText ? form[f.kind as TextKey] : (answers[f.id] ?? "");
-    const onChange = (v: string) =>
-      isText ? setText(f.kind as TextKey, v) : setAnswers((prev) => ({ ...prev, [f.id]: v }));
+    const onChange = (v: string) => {
+      if (isText) setText(f.kind as TextKey, v);
+      else setAnswers((prev) => ({ ...prev, [f.id]: v }));
+      clearFieldError(f.id);
+    };
     const label = labelOf(f);
     const videoNote = f.kind === "video_url" ? "YouTube or Google Drive" : undefined;
     const fullNote = [note, videoNote].filter(Boolean).join(", ") || undefined;
@@ -351,9 +520,13 @@ export function EntryForm({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             placeholder={info.placeholder}
-            className="w-full rounded-md border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none focus:border-[color:var(--teal)]"
+            aria-invalid={fieldError ? true : undefined}
+            aria-describedby={fieldError ? errorId : undefined}
+            className={INPUT_CLASS}
+            style={{ borderColor: fieldError ? "var(--magenta)" : "var(--border)" }}
           />
           {hint && <span className="mt-1 block text-xs text-muted-foreground">{hint}</span>}
+          <FieldError id={errorId} message={fieldError} />
         </label>
       );
     }
@@ -363,7 +536,13 @@ export function EntryForm({
           label={label}
           note={fullNote}
           hint={hint}
-          type={f.kind === "submitter_email" ? "email" : info.isLink ? "url" : "text"}
+          error={fieldError}
+          errorId={errorId}
+          // Links are checked by the form itself, so each gets a clear message under it.
+          type={f.kind === "submitter_email" ? "email" : "text"}
+          inputMode={info.isLink ? "url" : undefined}
+          autoCapitalize={info.isLink ? "off" : undefined}
+          spellCheck={info.isLink ? false : undefined}
           required={required}
           value={value}
           onChange={(e) => onChange(e.target.value)}
