@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Search, Trash2, X } from "lucide-react";
+import { Download, Plus, Search, Trash2, X } from "lucide-react";
+import { downloadCsv, entriesCsv } from "@/lib/entries-csv";
 import { AppShell, Card, Button, Pill } from "@/components/app-shell";
 import { useAuth } from "@/hooks/use-auth";
 import { useSelectedEvent } from "@/hooks/use-selected-event";
@@ -60,6 +61,14 @@ function SubmissionsAdmin() {
     [subs, query],
   );
 
+  /** Every entry for this hackathon, whatever the search box shows. */
+  function exportCsv() {
+    if (!event || !isAdmin) return;
+    const day = new Date().toISOString().slice(0, 10);
+    const name = event.name.replace(/[^\w-]+/g, "_") || "hackathon";
+    downloadCsv(entriesCsv(event, subs, rounds), `${name}_entries_${day}.csv`);
+  }
+
   function startNew() {
     setEditing(null);
     setOpen(true);
@@ -92,6 +101,18 @@ function SubmissionsAdmin() {
         <div className="flex flex-wrap items-center gap-2">
           {events.length === 0 && (
             <span className="text-sm text-muted-foreground">No hackathons yet</span>
+          )}
+          {/* Participants' contact details are for organisers only. */}
+          {isAdmin && (
+            <Button
+              variant="outline"
+              tone="teal"
+              onClick={exportCsv}
+              disabled={!event || subs.length === 0}
+              title="Download every entry and participant's details as a spreadsheet"
+            >
+              <Download className="h-4 w-4" strokeWidth={2} /> Download CSV
+            </Button>
           )}
           <Button variant="primary" tone="teal" onClick={startNew} disabled={!eventId}>
             <Plus className="h-4 w-4" /> Add entry
