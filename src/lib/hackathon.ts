@@ -886,6 +886,24 @@ export function usePublicEvents() {
 }
 
 /** Insert a participant's own submission into the active event. */
+export type SubmitEntryInput = {
+  event_id: string;
+  round_id?: string | null;
+  title: string;
+  team_name?: string;
+  category?: string;
+  description?: string;
+  submitter_name?: string;
+  submitter_email?: string;
+  repo_url?: string;
+  demo_url?: string;
+  deck_url?: string;
+  video_url?: string;
+  concept_note_url?: string;
+  answers?: Record<string, string>;
+  team_member_emails?: string[];
+};
+
 export function useSubmitProject() {
   const qc = useQueryClient();
   return useMutation({
@@ -893,46 +911,35 @@ export function useSubmitProject() {
       qc.invalidateQueries({ queryKey: ["submissions"] });
       qc.invalidateQueries({ queryKey: ["public-submissions"] });
     },
-    mutationFn: async (input: {
-      event_id: string;
-      round_id?: string | null;
-      title: string;
-      team_name?: string;
-      category?: string;
-      description?: string;
-      submitter_name?: string;
-      submitter_email?: string;
-      repo_url?: string;
-      demo_url?: string;
-      deck_url?: string;
-      video_url?: string;
-      concept_note_url?: string;
-      answers?: Record<string, string>;
-      team_member_emails?: string[];
-    }) => {
-      // Signed-out entrants can't write to or read submissions directly; the
-      // submit_entry function checks the hackathon is open and returns the new id.
-      const { data, error } = await supabase.rpc("submit_entry", {
-        _event_id: input.event_id,
-        _round_id: input.round_id || undefined,
-        _title: input.title,
-        _team_name: input.team_name || undefined,
-        _category: input.category || undefined,
-        _description: input.description ?? "",
-        _submitter_name: input.submitter_name ?? "",
-        _submitter_email: input.submitter_email ?? "",
-        _repo_url: input.repo_url || undefined,
-        _demo_url: input.demo_url || undefined,
-        _deck_url: input.deck_url || undefined,
-        _video_url: input.video_url || undefined,
-        _team_member_emails: input.team_member_emails ?? [],
-        _concept_note_url: input.concept_note_url || undefined,
-        _answers: input.answers ?? {},
-      });
-      if (error) throw error;
-      return data;
-    },
+    mutationFn: submitEntry,
   });
+}
+
+/**
+ * Adds one entry and returns its id. Signed-out entrants can't write to or read
+ * submissions directly; the submit_entry function checks the hackathon is open
+ * (organisers may add entries any time) and that each email is used only once.
+ */
+export async function submitEntry(input: SubmitEntryInput) {
+  const { data, error } = await supabase.rpc("submit_entry", {
+    _event_id: input.event_id,
+    _round_id: input.round_id || undefined,
+    _title: input.title,
+    _team_name: input.team_name || undefined,
+    _category: input.category || undefined,
+    _description: input.description ?? "",
+    _submitter_name: input.submitter_name ?? "",
+    _submitter_email: input.submitter_email ?? "",
+    _repo_url: input.repo_url || undefined,
+    _demo_url: input.demo_url || undefined,
+    _deck_url: input.deck_url || undefined,
+    _video_url: input.video_url || undefined,
+    _team_member_emails: input.team_member_emails ?? [],
+    _concept_note_url: input.concept_note_url || undefined,
+    _answers: input.answers ?? {},
+  });
+  if (error) throw error;
+  return data;
 }
 
 /** Publicly viewable showcase details for one submission (no contact details). */

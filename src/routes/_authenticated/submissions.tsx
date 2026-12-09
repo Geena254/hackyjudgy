@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Download, Plus, Search, Trash2, X } from "lucide-react";
+import { Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
+import { ImportEntries } from "@/components/import-entries";
 import { downloadCsv, entriesCsv } from "@/lib/entries-csv";
 import { AppShell, Card, Button, Pill } from "@/components/app-shell";
 import { useAuth } from "@/hooks/use-auth";
@@ -52,6 +53,7 @@ function SubmissionsAdmin() {
   useEffect(() => setQuery(q ?? ""), [q]);
   const [editing, setEditing] = useState<SubmissionRow | null>(null);
   const [open, setOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   const filtered = useMemo(
     () =>
@@ -71,12 +73,19 @@ function SubmissionsAdmin() {
 
   function startNew() {
     setEditing(null);
+    setImporting(false);
     setOpen(true);
   }
 
   function startEdit(s: SubmissionRow) {
     setEditing(s);
+    setImporting(false);
     setOpen(true);
+  }
+
+  function startImport() {
+    setOpen(false);
+    setImporting(true);
   }
 
   if (ready && !isAdmin) {
@@ -114,6 +123,17 @@ function SubmissionsAdmin() {
               <Download className="h-4 w-4" strokeWidth={2} /> Download CSV
             </Button>
           )}
+          {isAdmin && (
+            <Button
+              variant="outline"
+              tone="teal"
+              onClick={startImport}
+              disabled={!event}
+              title="Add entries from a spreadsheet, such as Google Form responses"
+            >
+              <Upload className="h-4 w-4" strokeWidth={2} /> Upload CSV / Excel
+            </Button>
+          )}
           <Button variant="primary" tone="teal" onClick={startNew} disabled={!eventId}>
             <Plus className="h-4 w-4" /> Add entry
           </Button>
@@ -131,6 +151,27 @@ function SubmissionsAdmin() {
           />
         </div>
       </Card>
+
+      {importing && isAdmin && event && (
+        <Card className="mb-6 p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-lg font-bold text-foreground">Upload entries</h2>
+            <button
+              onClick={() => setImporting(false)}
+              aria-label="Close"
+              className="rounded-md p-1.5 hover:bg-muted"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <ImportEntries
+            key={event.id}
+            event={event}
+            rounds={rounds}
+            onClose={() => setImporting(false)}
+          />
+        </Card>
+      )}
 
       {open && (
         <Card className="mb-6 p-6">
